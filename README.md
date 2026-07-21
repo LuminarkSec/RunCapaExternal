@@ -1,4 +1,4 @@
-# capa Ghidra Java Script
+# capa Ghidra Java script
 
 `RunCapaExternalConsole.java` runs the standalone Mandiant capa executable against the program currently open in Ghidra and adds the results to the analysis.
 
