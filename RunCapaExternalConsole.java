@@ -86,7 +86,7 @@ public class RunCapaExternalConsole extends GhidraScript {
     private static final boolean SHOW_COMPLETION_POPUP = false;
 
     private static final String PREF_CAPA_EXECUTABLE = "capaExecutable";
-    private static final String SCRIPT_VERSION = "1.3-console";
+    private static final String SCRIPT_VERSION = "1.4-windows-path";
 
     @Override
     protected void run() throws Exception {
@@ -224,12 +224,34 @@ public class RunCapaExternalConsole extends GhidraScript {
         if (value == null || value.isBlank()) {
             return null;
         }
+
+        String pathText = value.trim();
+
+        // Some Ghidra imports store Windows drive paths in URI-like form,
+        // for example /C:/Users/name/sample.exe. Windows Path treats the
+        // leading slash as part of the path, so remove it only when running
+        // on Windows and the remainder begins with a drive letter.
+        if (isWindowsDrivePathWithLeadingSlash(pathText)) {
+            pathText = pathText.substring(1);
+        }
+
         try {
-            return Paths.get(value.trim()).toAbsolutePath().normalize();
+            return Paths.get(pathText).toAbsolutePath().normalize();
         }
         catch (InvalidPathException e) {
             throw new IllegalArgumentException("Invalid path: " + value, e);
         }
+    }
+
+    private static boolean isWindowsDrivePathWithLeadingSlash(String value) {
+        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+            return false;
+        }
+        return value.length() >= 4 &&
+            value.charAt(0) == '/' &&
+            Character.isLetter(value.charAt(1)) &&
+            value.charAt(2) == ':' &&
+            (value.charAt(3) == '/' || value.charAt(3) == '\\');
     }
 
     private static void verifySample(
