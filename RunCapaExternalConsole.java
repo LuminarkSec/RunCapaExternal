@@ -85,8 +85,16 @@ public class RunCapaExternalConsole extends GhidraScript {
     // only when you also want a modal message box after a successful run.
     private static final boolean SHOW_COMPLETION_POPUP = false;
 
+    // Print capa-style ATT&CK, MBC and capability tables to the Ghidra console.
+    private static final boolean PRINT_RESULT_TABLES = true;
+
+    // ASCII borders align reliably in Ghidra because they do not require fallback glyphs.
+    // Set this to true only when the selected console font renders box-drawing characters
+    // at exactly the same width as ordinary text.
+    private static final boolean USE_UNICODE_TABLES = false;
+
     private static final String PREF_CAPA_EXECUTABLE = "capaExecutable";
-    private static final String SCRIPT_VERSION = "1.4-windows-path";
+    private static final String SCRIPT_VERSION = "1.6";
 
     @Override
     protected void run() throws Exception {
@@ -138,7 +146,7 @@ public class RunCapaExternalConsole extends GhidraScript {
             CapaAnnotationSummary summary = new CapaAnnotator().annotate(
                 currentProgram, resultDocument, settings, monitor);
 
-            String message = summary.toDisplayString();
+            String message = summary.toDisplayString(PRINT_RESULT_TABLES, USE_UNICODE_TABLES);
             String warnings = runResult.stderr == null ? "" : runResult.stderr.trim();
             if (!warnings.isBlank()) {
                 message += "\n\nWarnings from capa:\n" + warnings;
@@ -866,14 +874,251 @@ public class RunCapaExternalConsole extends GhidraScript {
         int bookmarksAdded;
         int unmappedLocations;
 
-        String toDisplayString() {
-            return "Matched rules: " + matchedRules +
-                "\nMatch instances: " + matchInstances +
-                "\nFunctions annotated: " + functionsAnnotated +
-                "\nLabels added: " + labelsAdded +
-                "\nComments added: " + commentsAdded +
-                "\nBookmarks added: " + bookmarksAdded +
-                "\nUnmapped locations: " + unmappedLocations;
+        final Set<TableRow> attackRows = new LinkedHashSet<>();
+        final Set<TableRow> mbcRows = new LinkedHashSet<>();
+        final Set<TableRow> capabilityRows = new LinkedHashSet<>();
+
+        void addAttack(MappingEntry mapping) {
+            attackRows.add(new TableRow(upper(mapping.group()), mapping.detail()));
+        }
+
+        void addMbc(MappingEntry mapping) {
+            mbcRows.add(new TableRow(upper(mapping.group()), mapping.detail()));
+        }
+
+        void addCapability(String name, String namespace, int matchCount) {
+            String displayName = matchCount > 1
+                ? name + " (" + matchCount + " matches)"
+                : name;
+            capabilityRows.add(new TableRow(displayName, namespace));
+        }
+
+        String toDisplayString(boolean includeTables, boolean unicodeTables) {
+            StringBuilder output = new StringBuilder();
+            if (includeTables) {
+                appendTable(output, "ATT&CK Tactic", "ATT&CK Technique",
+                    attackRows, 34, 78, unicodeTables);
+                appendTable(output, "MBC Objective", "MBC Behavior",
+                    mbcRows, 28, 90, unicodeTables);
+                appendTable(output, "Capability", "Namespace",
+                    capabilityRows, 58, 52, unicodeTables);
+            }
+
+            if (output.length() > 0) {
+                output.append('\n');
+            }
+            output.append("Matched rules: ").append(matchedRules)
+                .append("\nMatch instances: ").append(matchInstances)
+                .append("\nFunctions annotated: ").append(functionsAnnotated)
+                .append("\nLabels added: ").append(labelsAdded)
+                .append("\nComments added: ").append(commentsAdded)
+                .append("\nBookmarks added: ").append(bookmarksAdded)
+                .append("\nUnmapped locations: ").append(unmappedLocations);
+            return output.toString();
+        }
+
+        private static void appendTable(
+                StringBuilder output,
+                String leftHeader,
+                String rightHeader,
+                Set<TableRow> sourceRows,
+                int maxLeftWidth,
+                int maxRightWidth,
+                boolean unicode) {
+            if (sourceRows.isEmpty()) {
+                return;
+            }
+            List<TableRow> rows = new ArrayList<>(sourceRows);
+            rows.sort((left, right) -> {
+                int group = String.CASE_INSENSITIVE_ORDER.compare(left.left(), right.left());
+                if (group != 0) {
+                    return group;
+                }
+                return String.CASE_INSENSITIVE_ORDER.compare(left.right(), right.right());
+            });
+            if (output.length() > 0) {
+                output.append("\n\n");
+            }
+            output.append(ConsoleTable.render(
+                leftHeader, rightHeader, rows, maxLeftWidth, maxRightWidth, unicode));
+        }
+
+        private static String upper(String value) {
+            return value == null ? "" : value.toUpperCase(Locale.ROOT);
+        }
+    }
+
+    private record TableRow(String left, String right) {
+        TableRow {
+            left = cleanCell(left);
+            right = cleanCell(right);
+        }
+
+        private static String cleanCell(String value) {
+            if (value == null) {
+                return "";
+            }
+            return value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim();
+        }
+    }
+
+    private record MappingEntry(String group, String detail, String fullText) {
+        MappingEntry {
+            group = group == null ? "" : group.trim();
+            detail = detail == null ? "" : detail.trim();
+            fullText = fullText == null ? "" : fullText.trim();
+        }
+    }
+
+    private static final class ConsoleTable {
+        private ConsoleTable() {
+        }
+
+        static String render(
+                String leftHeader,
+                String rightHeader,
+                List<TableRow> rows,
+                int maxLeftWidth,
+                int maxRightWidth,
+                boolean unicode) {
+            int leftWidth = Math.max(leftHeader.length(), maximumLength(rows, true));
+            int rightWidth = Math.max(rightHeader.length(), maximumLength(rows, false));
+            leftWidth = Math.max(1, Math.min(leftWidth, maxLeftWidth));
+            rightWidth = Math.max(1, Math.min(rightWidth, maxRightWidth));
+
+            TableStyle style = unicode ? TableStyle.UNICODE : TableStyle.ASCII;
+            StringBuilder output = new StringBuilder();
+            output.append(border(style.topLeft, style.topJoin, style.topRight,
+                style.horizontal, leftWidth, rightWidth)).append('\n');
+            output.append(row(style.vertical, leftHeader, rightHeader, leftWidth, rightWidth))
+                .append('\n');
+            output.append(border(style.midLeft, style.midJoin, style.midRight,
+                style.horizontal, leftWidth, rightWidth)).append('\n');
+
+            String previousGroup = null;
+            for (TableRow tableRow : rows) {
+                String left = tableRow.left();
+                if (previousGroup != null && previousGroup.equalsIgnoreCase(left)) {
+                    left = "";
+                }
+                else {
+                    previousGroup = tableRow.left();
+                }
+
+                List<String> leftLines = wrap(left, leftWidth);
+                List<String> rightLines = wrap(tableRow.right(), rightWidth);
+                int lineCount = Math.max(leftLines.size(), rightLines.size());
+                for (int i = 0; i < lineCount; i++) {
+                    String leftLine = i < leftLines.size() ? leftLines.get(i) : "";
+                    String rightLine = i < rightLines.size() ? rightLines.get(i) : "";
+                    output.append(row(style.vertical, leftLine, rightLine, leftWidth, rightWidth))
+                        .append('\n');
+                }
+            }
+
+            output.append(border(style.bottomLeft, style.bottomJoin, style.bottomRight,
+                style.horizontal, leftWidth, rightWidth));
+            return output.toString();
+        }
+
+        private static int maximumLength(List<TableRow> rows, boolean left) {
+            int maximum = 0;
+            for (TableRow row : rows) {
+                String value = left ? row.left() : row.right();
+                maximum = Math.max(maximum, value.length());
+            }
+            return maximum;
+        }
+
+        private static String border(
+                String left,
+                String join,
+                String right,
+                String horizontal,
+                int leftWidth,
+                int rightWidth) {
+            return left + horizontal.repeat(leftWidth + 2) + join +
+                horizontal.repeat(rightWidth + 2) + right;
+        }
+
+        private static String row(
+                String vertical,
+                String left,
+                String right,
+                int leftWidth,
+                int rightWidth) {
+            return vertical + " " + padRight(left, leftWidth) + " " + vertical +
+                " " + padRight(right, rightWidth) + " " + vertical;
+        }
+
+        private static String padRight(String value, int width) {
+            if (value.length() >= width) {
+                return value;
+            }
+            return value + " ".repeat(width - value.length());
+        }
+
+        private static List<String> wrap(String value, int width) {
+            if (value == null || value.isEmpty()) {
+                return List.of("");
+            }
+
+            List<String> lines = new ArrayList<>();
+            String remaining = value.trim();
+            while (remaining.length() > width) {
+                int split = remaining.lastIndexOf(' ', width);
+                if (split <= 0) {
+                    split = width;
+                }
+                lines.add(remaining.substring(0, split).trim());
+                remaining = remaining.substring(split).trim();
+            }
+            lines.add(remaining);
+            return lines;
+        }
+
+        private static final class TableStyle {
+            static final TableStyle UNICODE = new TableStyle(
+                "┌", "┬", "┐", "├", "┼", "┤", "└", "┴", "┘", "│", "─");
+            static final TableStyle ASCII = new TableStyle(
+                "+", "+", "+", "+", "+", "+", "+", "+", "+", "|", "-");
+
+            final String topLeft;
+            final String topJoin;
+            final String topRight;
+            final String midLeft;
+            final String midJoin;
+            final String midRight;
+            final String bottomLeft;
+            final String bottomJoin;
+            final String bottomRight;
+            final String vertical;
+            final String horizontal;
+
+            TableStyle(
+                    String topLeft,
+                    String topJoin,
+                    String topRight,
+                    String midLeft,
+                    String midJoin,
+                    String midRight,
+                    String bottomLeft,
+                    String bottomJoin,
+                    String bottomRight,
+                    String vertical,
+                    String horizontal) {
+                this.topLeft = topLeft;
+                this.topJoin = topJoin;
+                this.topRight = topRight;
+                this.midLeft = midLeft;
+                this.midJoin = midJoin;
+                this.midRight = midRight;
+                this.bottomLeft = bottomLeft;
+                this.bottomJoin = bottomJoin;
+                this.bottomRight = bottomRight;
+                this.vertical = vertical;
+                this.horizontal = horizontal;
+            }
         }
     }
 
@@ -945,10 +1190,18 @@ public class RunCapaExternalConsole extends GhidraScript {
             String ruleNamespace = JsonValues.string(meta.get("namespace"), "lib");
             String rulePath = ruleNamespace + "/" + ruleName;
             String namespacePath = ROOT_NAMESPACE + "/" + ruleNamespace + "/" + ruleName;
-            List<String> attack = mappings(firstNonNull(meta.get("attack"), meta.get("att&ck")));
-            List<String> mbc = mappings(meta.get("mbc"));
+            List<MappingEntry> attack = mappingEntries(
+                firstNonNull(meta.get("attack"), meta.get("att&ck")));
+            List<MappingEntry> mbc = mappingEntries(meta.get("mbc"));
 
             summary.matchedRules++;
+            summary.addCapability(ruleName, ruleNamespace, matches.size());
+            for (MappingEntry mapping : attack) {
+                summary.addAttack(mapping);
+            }
+            for (MappingEntry mapping : mbc) {
+                summary.addMbc(mapping);
+            }
             Namespace capaNamespace = null;
             if (settings.addLabels) {
                 capaNamespace = createNamespacePath(program, namespacePath);
@@ -1018,15 +1271,15 @@ public class RunCapaExternalConsole extends GhidraScript {
                 }
 
                 if (settings.addBookmarks) {
-                    for (String mapping : attack) {
+                    for (MappingEntry mapping : attack) {
                         if (appendBookmark(program.getBookmarkManager(), functionEntry, ATTACK_CATEGORY,
-                                ruleName + ": " + mapping)) {
+                                ruleName + ": " + mapping.fullText())) {
                             summary.bookmarksAdded++;
                         }
                     }
-                    for (String mapping : mbc) {
+                    for (MappingEntry mapping : mbc) {
                         if (appendBookmark(program.getBookmarkManager(), functionEntry, MBC_CATEGORY,
-                                ruleName + ": " + mapping)) {
+                                ruleName + ": " + mapping.fullText())) {
                             summary.bookmarksAdded++;
                         }
                     }
@@ -1178,30 +1431,59 @@ public class RunCapaExternalConsole extends GhidraScript {
             return existing + "\n" + line;
         }
 
-        private static List<String> mappings(Object value) {
-            List<String> result = new ArrayList<>();
+        private static List<MappingEntry> mappingEntries(Object value) {
+            List<MappingEntry> result = new ArrayList<>();
             for (Object item : JsonValues.array(value)) {
                 if (item instanceof String) {
-                    result.add((String) item);
+                    MappingEntry parsed = parseMappingString((String) item);
+                    if (!parsed.fullText().isBlank()) {
+                        result.add(parsed);
+                    }
                     continue;
                 }
+
                 Map<String, Object> mapping = JsonValues.object(item);
                 List<String> parts = new ArrayList<>();
                 for (Object part : JsonValues.array(mapping.get("parts"))) {
-                    if (part != null) {
-                        parts.add(String.valueOf(part));
+                    if (part != null && !String.valueOf(part).isBlank()) {
+                        parts.add(String.valueOf(part).trim());
                     }
                 }
-                String id = JsonValues.string(mapping.get("id"), "");
-                String text = String.join("::", parts);
+                String id = JsonValues.string(mapping.get("id"), "").trim();
+                String fullText = String.join("::", parts);
                 if (!id.isBlank()) {
-                    text = text.isBlank() ? id : text + " [" + id + "]";
+                    fullText = fullText.isBlank() ? id : fullText + " [" + id + "]";
                 }
-                if (!text.isBlank()) {
-                    result.add(text);
+                if (fullText.isBlank()) {
+                    continue;
                 }
+
+                String group = parts.isEmpty() ? "" : parts.get(0);
+                String detail;
+                if (parts.size() > 1) {
+                    detail = String.join("::", parts.subList(1, parts.size()));
+                    if (!id.isBlank()) {
+                        detail += " [" + id + "]";
+                    }
+                }
+                else {
+                    detail = id.isBlank() ? group : group + " [" + id + "]";
+                    group = "";
+                }
+                result.add(new MappingEntry(group, detail, fullText));
             }
             return result;
+        }
+
+        private static MappingEntry parseMappingString(String value) {
+            String fullText = value == null ? "" : value.trim();
+            int separator = fullText.indexOf("::");
+            if (separator < 0) {
+                return new MappingEntry("", fullText, fullText);
+            }
+            String group = fullText.substring(0, separator).trim();
+            String detail = fullText.substring(separator + 2).trim();
+            return new MappingEntry(group, detail, fullText);
         }
 
         private static boolean hasConcreteAddress(Object value) {
